@@ -10,7 +10,7 @@ from pathlib import Path
 from ranx import Qrels, Run, evaluate
 
 from dataset_slice import DEFAULT_DATASET_ID, ROOT, load_slice
-from run_utils import parse_run_lines, read_run, write_run
+from run_utils import read_run, write_run
 
 
 DEFAULT_DOCUMENTS = 50
@@ -105,41 +105,18 @@ def render_report(
     return "\n".join(lines) + "\n"
 
 
-def read_report_run(report_path, stage):
+def stages_for_selection(selection):
+    stage_chains = {
+        "BM25": ("BM25",),
+        "MedCPT": ("MedCPT",),
+        "RRF": ("BM25", "MedCPT", "RRF"),
+        "Cross-encoder": STAGES,
+        "all": STAGES,
+    }
     try:
-        lines = Path(report_path).read_text(encoding="utf-8").splitlines()
-    except OSError as error:
-        raise ValueError(f"Unable to read input report {report_path}: {error}") from error
-    marker = f"===== {stage} ====="
-    try:
-        start = lines.index(marker) + 1
-    except ValueError as error:
-        raise ValueError(
-            f"Input report {report_path} does not contain a {stage} run"
-        ) from error
-
-    try:
-        rows_start = lines.index("TREC run rows:", start) + 1
-    except ValueError as error:
-        raise ValueError(
-            f"Input report {report_path} has no TREC rows for {stage}"
-        ) from error
-
-    rows_end = next(
-        (
-            index
-            for index in range(rows_start, len(lines))
-            if lines[index].startswith("=====")
-        ),
-        len(lines),
-    )
-    run = parse_run_lines(
-        lines[rows_start:rows_end],
-        source=f"{report_path} ({stage})",
-    )
-    if not run:
-        raise ValueError(f"Input report {report_path} has an empty {stage} run")
-    return run
+        return stage_chains[selection]
+    except KeyError as error:
+        raise ValueError(f"Unknown pipeline selection: {selection}") from error
 
 
 def default_output_path(document_count, selected_stage):
@@ -165,7 +142,6 @@ def execute_pipeline(
     rrf_k=60,
     rebuild_index=False,
     stages=STAGES,
-    input_report=None,
 ):
     if not stages or any(stage not in STAGES for stage in stages):
         raise ValueError("Select one or more valid pipeline stages")
@@ -262,13 +238,7 @@ def execute_pipeline(
 
         if "RRF" in stages:
             if "BM25" not in run_data or "MedCPT" not in run_data:
-                if input_report is None:
-                    raise ValueError(
-                        "RRF-only requires --input-report containing BM25 and "
-                        "MedCPT runs, or run with --all"
-                    )
-                run_data["BM25"] = read_report_run(input_report, "BM25")
-                run_data["MedCPT"] = read_report_run(input_report, "MedCPT")
+                raise ValueError("RRF requires BM25 and MedCPT runs")
             write_run(bm25_path, run_data["BM25"], tag="bm25s")
             write_run(medcpt_path, run_data["MedCPT"], tag="medcpt")
             rrf_command = [
@@ -290,12 +260,7 @@ def execute_pipeline(
 
         if "Cross-encoder" in stages:
             if "RRF" not in run_data:
-                if input_report is None:
-                    raise ValueError(
-                        "Cross-ranking-only requires --input-report containing "
-                        "an RRF run, or run with --all"
-                    )
-                run_data["RRF"] = read_report_run(input_report, "RRF")
+                raise ValueError("Cross-encoder reranking requires an RRF run")
             write_run(rrf_path, run_data["RRF"], tag="rrf")
             cross_encoder_command = [
                 python,
@@ -396,14 +361,14 @@ def main():
         dest="selected_stage",
         action="store_const",
         const="RRF",
-        help="Run RRF only, using BM25 and MedCPT runs from --input-report",
+        help="Run BM25 and MedCPT first, then RRF",
     )
     selection.add_argument(
         "--cross-ranking-only",
         dest="selected_stage",
         action="store_const",
         const="Cross-encoder",
-        help="Run cross-encoder only, using an RRF run from --input-report",
+        help="Run BM25, MedCPT, and RRF first, then cross-encoder reranking",
     )
     selection.add_argument(
         "--all",
@@ -413,23 +378,12 @@ def main():
         help="Run all four stages sequentially (default)",
     )
     parser.set_defaults(selected_stage="all")
-    parser.add_argument(
-        "--input-report",
-        type=Path,
-        help=(
-            "Prior consolidated report used as source runs by --rrf-only or "
-            "--cross-ranking-only"
-        ),
-    )
     args = parser.parse_args()
 
     output_path = args.output or default_output_path(
         args.documents, args.selected_stage
     )
-    input_report = args.input_report or (
-        ROOT / "runs" / f"nfcorpus-{args.documents}-pipeline.txt"
-    )
-    stages = STAGES if args.selected_stage == "all" else (args.selected_stage,)
+    stages = stages_for_selection(args.selected_stage)
     try:
         execute_pipeline(
             args.documents,
@@ -440,7 +394,6 @@ def main():
             rrf_k=args.rrf_k,
             rebuild_index=args.rebuild_index,
             stages=stages,
-            input_report=input_report,
         )
     except ValueError as error:
         parser.error(str(error))

@@ -13,8 +13,8 @@ from pipeline import (
     STAGES,
     default_output_path,
     main,
-    read_report_run,
     render_report,
+    stages_for_selection,
 )
 from rrf import fuse_runs
 
@@ -213,44 +213,6 @@ class PipelineReportTests(unittest.TestCase):
         self.assertNotIn('"ndcg@10"', report)
         self.assertIn("Background documents: 8", report)
 
-    def test_reads_stage_run_from_report_and_ignores_section_spacing(self):
-        runs = {
-            "BM25": ["q1 Q0 d1 1 0.5 bm25"],
-            "MedCPT": ["q1 Q0 d2 1 0.4 medcpt"],
-            "RRF": ["q1 Q0 d1 1 0.9 rrf"],
-            "Cross-encoder": ["q1 Q0 d2 1 0.8 cross-encoder"],
-        }
-        metrics = {
-            stage: {"ndcg@10": 1.0, "mrr@10": 1.0, "recall@100": 1.0}
-            for stage in STAGES
-        }
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            report_path = Path(temporary_directory) / "pipeline.txt"
-            report_path.write_text(
-                render_report(
-                    "beir/nfcorpus/test",
-                    {
-                        "documents": 50,
-                        "queries": 10,
-                        "relevant_documents": 42,
-                        "background_documents": 8,
-                        "qrel_judgments": 100,
-                    },
-                    runs,
-                    metrics,
-                    elapsed_seconds=1.0,
-                    rrf_k=60,
-                ),
-                encoding="utf-8",
-            )
-
-            parsed = read_report_run(report_path, "RRF")
-
-        self.assertEqual(
-            parsed,
-            {"q1": [{"doc_id": "d1", "rank": 1, "score": 0.9}]},
-        )
-
     def test_single_stage_report_contains_only_selected_pipeline(self):
         report = render_report(
             "beir/nfcorpus/test",
@@ -274,6 +236,16 @@ class PipelineReportTests(unittest.TestCase):
         self.assertNotIn("===== RRF =====", report)
         self.assertNotIn("===== Cross-encoder =====", report)
 
+    def test_selection_runs_all_prerequisite_stages(self):
+        self.assertEqual(stages_for_selection("BM25"), ("BM25",))
+        self.assertEqual(stages_for_selection("MedCPT"), ("MedCPT",))
+        self.assertEqual(
+            stages_for_selection("RRF"),
+            ("BM25", "MedCPT", "RRF"),
+        )
+        self.assertEqual(stages_for_selection("Cross-encoder"), STAGES)
+        self.assertEqual(stages_for_selection("all"), STAGES)
+
     def test_stage_only_output_does_not_replace_full_pipeline_report(self):
         self.assertEqual(
             default_output_path(50, "all").name,
@@ -288,8 +260,8 @@ class PipelineReportTests(unittest.TestCase):
         flags_and_stages = (
             ("--bm25-only", ("BM25",)),
             ("--medcpt-only", ("MedCPT",)),
-            ("--rrf-only", ("RRF",)),
-            ("--cross-ranking-only", ("Cross-encoder",)),
+            ("--rrf-only", ("BM25", "MedCPT", "RRF")),
+            ("--cross-ranking-only", STAGES),
             ("--all", STAGES),
         )
         for flag, stages in flags_and_stages:
