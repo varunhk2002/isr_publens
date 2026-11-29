@@ -1,0 +1,7 @@
+bm25s>=0.3.16
+ir_datasets>=0.6.3
+PyStemmer>=2.2.0
+transformers>=4.40
+torch>=2.0
+faiss-cpu>=1.8
+ranx>=0.3.20
